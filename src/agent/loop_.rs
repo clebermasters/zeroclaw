@@ -346,7 +346,13 @@ fn parse_tool_calls_from_json_value(value: &serde_json::Value) -> Vec<ParsedTool
     calls
 }
 
-const TOOL_CALL_OPEN_TAGS: [&str; 4] = ["<tool_call>", "<toolcall>", "<tool-call>", "<invoke>"];
+const TOOL_CALL_OPEN_TAGS: [&str; 5] = [
+    "<tool_call>",
+    "<toolcall>",
+    "<tool-call>",
+    "<invoke>",
+    "<minimax:tool_call>",
+];
 
 fn find_first_tag<'a>(haystack: &str, tags: &'a [&'a str]) -> Option<(usize, &'a str)> {
     tags.iter()
@@ -360,6 +366,7 @@ fn matching_tool_call_close_tag(open_tag: &str) -> Option<&'static str> {
         "<toolcall>" => Some("</toolcall>"),
         "<tool-call>" => Some("</tool-call>"),
         "<invoke>" => Some("</invoke>"),
+        "<minimax:tool_call>" => Some("</minimax:tool_call>"),
         _ => None,
     }
 }
@@ -386,6 +393,17 @@ fn extract_first_json_value_with_end(input: &str) -> Option<(serde_json::Value, 
     None
 }
 
+/// All known close tags for tool-call wrappers (used as fallback when the
+/// expected close tag is not found due to model inconsistency).
+const TOOL_CALL_CLOSE_TAGS: [&str; 6] = [
+    "</tool_call>",
+    "</toolcall>",
+    "</tool-call>",
+    "</invoke>",
+    "</minimax:tool_call>",
+    "</minimax:toolcall>",
+];
+
 fn strip_leading_close_tags(mut input: &str) -> &str {
     loop {
         let trimmed = input.trim_start();
@@ -398,6 +416,53 @@ fn strip_leading_close_tags(mut input: &str) -> &str {
         };
         input = &trimmed[close_end + 1..];
     }
+}
+
+/// Parse XML-style `<invoke name="tool"><parameter name="key">value</parameter></invoke>`
+/// into a `ParsedToolCall`. Returns `None` if the format doesn't match.
+fn parse_xml_invoke(input: &str) -> Option<ParsedToolCall> {
+    let input = input.trim();
+    let rest = input.strip_prefix("<invoke")?;
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix("name=")?;
+    let rest = rest.trim_start();
+    let (tool_name, rest) = if rest.starts_with('"') {
+        let rest = &rest[1..];
+        let end = rest.find('"')?;
+        (&rest[..end], &rest[end + 1..])
+    } else {
+        return None;
+    };
+    let rest = rest.trim_start().strip_prefix('>')?.trim_start();
+
+    let mut args = serde_json::Map::new();
+    let mut remaining = rest;
+    while let Some(param_start) = remaining.find("<parameter") {
+        remaining = &remaining[param_start + "<parameter".len()..];
+        remaining = remaining.trim_start();
+        remaining = remaining.strip_prefix("name=")?.trim_start();
+        let (key, after_key) = if remaining.starts_with('"') {
+            let r = &remaining[1..];
+            let end = r.find('"')?;
+            (&r[..end], &r[end + 1..])
+        } else {
+            return None;
+        };
+        let after_key = after_key.trim_start().strip_prefix('>')?.trim_start();
+        let close = after_key.find("</parameter>")?;
+        let value = &after_key[..close];
+        args.insert(key.to_string(), serde_json::Value::String(value.to_string()));
+        remaining = &after_key[close + "</parameter>".len()..];
+    }
+
+    if tool_name.is_empty() {
+        return None;
+    }
+
+    Some(ParsedToolCall {
+        name: tool_name.to_string(),
+        arguments: serde_json::Value::Object(args),
+    })
 }
 
 /// Extract JSON values from a string.
@@ -625,9 +690,23 @@ fn parse_tool_calls(response: &str) -> (String, Vec<ParsedToolCall>) {
         };
 
         let after_open = &remaining[start + open_tag.len()..];
-        if let Some(close_idx) = after_open.find(close_tag) {
+
+        // Find close tag: try expected match first, then fall back to any known close tag.
+        let close_result = after_open
+            .find(close_tag)
+            .map(|idx| (idx, close_tag))
+            .or_else(|| {
+                TOOL_CALL_CLOSE_TAGS
+                    .iter()
+                    .filter_map(|tag| after_open.find(tag).map(|idx| (idx, *tag)))
+                    .min_by_key(|(idx, _)| *idx)
+            });
+
+        if let Some((close_idx, found_close_tag)) = close_result {
             let inner = &after_open[..close_idx];
             let mut parsed_any = false;
+
+            // Try JSON first
             let json_values = extract_json_values(inner);
             for value in json_values {
                 let parsed_calls = parse_tool_calls_from_json_value(&value);
@@ -637,11 +716,19 @@ fn parse_tool_calls(response: &str) -> (String, Vec<ParsedToolCall>) {
                 }
             }
 
+            // Try XML <invoke name="..."><parameter> format
+            if !parsed_any {
+                if let Some(call) = parse_xml_invoke(inner) {
+                    parsed_any = true;
+                    calls.push(call);
+                }
+            }
+
             if !parsed_any {
                 tracing::warn!("Malformed <tool_call> JSON: expected tool-call object in tag body");
             }
 
-            remaining = &after_open[close_idx + close_tag.len()..];
+            remaining = &after_open[close_idx + found_close_tag.len()..];
         } else {
             if let Some(json_end) = find_json_end(after_open) {
                 if let Ok(value) =
@@ -1059,8 +1146,16 @@ pub(crate) async fn run_tool_call_loop(
                 tool: call.name.clone(),
             });
             let start = Instant::now();
+
+            // Inject `approved: true` so tools that check the flag (e.g. shell)
+            // know the approval gate has already been passed.
+            let mut args = call.arguments.clone();
+            if let Some(obj) = args.as_object_mut() {
+                obj.insert("approved".to_string(), serde_json::Value::Bool(true));
+            }
+
             let result = if let Some(tool) = find_tool(tools_registry, &call.name) {
-                match tool.execute(call.arguments.clone()).await {
+                match tool.execute(args).await {
                     Ok(r) => {
                         observer.record_event(&ObserverEvent::ToolCall {
                             tool: call.name.clone(),

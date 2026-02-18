@@ -367,9 +367,35 @@ impl SecurityPolicy {
             return false;
         }
 
-        // Block output redirections — they can write to arbitrary paths
-        if command.contains('>') {
-            return false;
+        // Block output redirections — they can write to arbitrary paths.
+        // Allow only stderr-to-null patterns: 2>/dev/null and 2>&1
+        {
+            let mut chars = command.char_indices().peekable();
+            while let Some((i, ch)) = chars.next() {
+                if ch != '>' {
+                    continue;
+                }
+                // Check what precedes this '>'
+                let prev = if i == 0 {
+                    None
+                } else {
+                    command[..i].chars().next_back()
+                };
+                match prev {
+                    // 2>/dev/null or 2>&1 — safe stderr redirects
+                    Some('2') => {
+                        let rest = command[i + 1..].trim_start();
+                        if rest.starts_with("/dev/null") || rest.starts_with("&1") {
+                            continue;
+                        }
+                        return false;
+                    }
+                    // >> — append redirect, still a file write
+                    Some('>') => return false,
+                    // &> — redirect both stdout+stderr, treat as dangerous
+                    _ => return false,
+                }
+            }
         }
 
         // Block `tee` — it can write to arbitrary files, bypassing the
@@ -414,11 +440,11 @@ impl SecurityPolicy {
                 continue;
             }
 
-            if !self
+            let globally_allowed = self
                 .allowed_commands
                 .iter()
-                .any(|allowed| allowed == base_cmd)
-            {
+                .any(|allowed| allowed == "*" || allowed == base_cmd);
+            if !globally_allowed {
                 return false;
             }
 

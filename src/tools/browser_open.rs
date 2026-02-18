@@ -262,9 +262,10 @@ fn extract_host(url: &str) -> anyhow::Result<String> {
 
 fn host_matches_allowlist(host: &str, allowed_domains: &[String]) -> bool {
     allowed_domains.iter().any(|domain| {
-        host == domain
+        domain == "*"
+            || host == domain
             || host
-                .strip_suffix(domain)
+                .strip_suffix(domain.as_str())
                 .is_some_and(|prefix| prefix.ends_with('.'))
     })
 }
