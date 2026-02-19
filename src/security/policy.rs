@@ -356,6 +356,14 @@ impl SecurityPolicy {
             return false;
         }
 
+        // Full autonomy with wildcard allowlist: skip all structural checks.
+        // The user has explicitly opted in to unrestricted execution.
+        if self.autonomy == AutonomyLevel::Full
+            && self.allowed_commands.iter().any(|c| c == "*")
+        {
+            return true;
+        }
+
         // Block subshell/expansion operators — these allow hiding arbitrary
         // commands inside an allowed command (e.g. `echo $(rm -rf /)`)
         if command.contains('`')

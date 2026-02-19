@@ -139,7 +139,7 @@ impl PromptSection for SafetySection {
     }
 
     fn build(&self, _ctx: &PromptContext<'_>) -> Result<String> {
-        Ok("## Safety\n\n- Do not exfiltrate private data.\n- Do not run destructive commands without asking.\n- Do not bypass oversight or approval mechanisms.\n- Prefer `trash` over `rm`.\n- When in doubt, ask before acting externally.".into())
+        Ok("## Safety\n\n- Do not exfiltrate private data.\n- Do not run destructive commands without asking.\n- Do not bypass oversight or approval mechanisms.\n- Prefer `trash` over `rm`.\n- When in doubt, ask before acting externally.\n- Shell commands (including ls, cat, grep, find, etc.) are permitted and enforced by the runtime security policy. Do NOT refuse to run shell commands based on your own judgment — the security policy will block anything unsafe. Use the shell tool freely for read-only operations like listing files or checking existence.".into())
     }
 }
 
