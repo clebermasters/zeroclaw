@@ -322,6 +322,7 @@ mod tests {
             stream_mode: crate::config::StreamMode::default(),
             draft_update_interval_ms: 1000,
             mention_only: false,
+            whisper_api_key: None,
         });
         assert!(has_supervised_channels(&config));
     }

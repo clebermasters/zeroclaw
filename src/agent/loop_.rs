@@ -400,6 +400,21 @@ fn strip_leading_close_tags(mut input: &str) -> &str {
     }
 }
 
+/// Remove any stray tool-call open/close XML tags from text that the model
+/// accidentally leaked into its visible response.
+fn strip_tool_call_tags(input: &str) -> String {
+    let mut result = input.to_string();
+    for open_tag in TOOL_CALL_OPEN_TAGS.iter() {
+        result = result.replace(open_tag, "");
+        // Derive close tag: <tool_call> -> </tool_call>
+        let close_tag = format!("</{}>", &open_tag[1..open_tag.len() - 1]);
+        result = result.replace(&close_tag, "");
+    }
+    // Also strip minimax-specific tags
+    result = result.replace("</minimax:tool_call>", "");
+    result.trim().to_string()
+}
+
 /// Extract JSON values from a string.
 ///
 /// # Security Warning
@@ -744,7 +759,9 @@ fn parse_tool_calls(response: &str) -> (String, Vec<ParsedToolCall>) {
         text_parts.push(remaining.trim().to_string());
     }
 
-    (text_parts.join("\n"), calls)
+    let text = text_parts.join("\n");
+    let text = strip_tool_call_tags(&text);
+    (text, calls)
 }
 
 fn parse_structured_tool_calls(tool_calls: &[ToolCall]) -> Vec<ParsedToolCall> {

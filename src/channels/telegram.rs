@@ -307,6 +307,7 @@ pub struct TelegramChannel {
     last_draft_edit: Mutex<std::collections::HashMap<String, std::time::Instant>>,
     mention_only: bool,
     bot_username: Mutex<Option<String>>,
+    whisper_api_key: Option<String>,
 }
 
 impl TelegramChannel {
@@ -334,6 +335,7 @@ impl TelegramChannel {
             typing_handle: Mutex::new(None),
             mention_only,
             bot_username: Mutex::new(None),
+            whisper_api_key: None,
         }
     }
 
@@ -346,6 +348,159 @@ impl TelegramChannel {
         self.stream_mode = stream_mode;
         self.draft_update_interval_ms = draft_update_interval_ms;
         self
+    }
+
+    /// Set the OpenAI API key for Whisper audio transcription.
+    pub fn with_whisper(mut self, api_key: Option<String>) -> Self {
+        self.whisper_api_key = api_key;
+        self
+    }
+
+    /// Download a Telegram file and transcribe it via OpenAI Whisper.
+    async fn transcribe_audio(&self, file_id: &str) -> anyhow::Result<String> {
+        let api_key = self
+            .whisper_api_key
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("whisper_api_key not configured"))?;
+
+        let file_info: serde_json::Value = self
+            .client
+            .post(self.api_url("getFile"))
+            .json(&serde_json::json!({ "file_id": file_id }))
+            .send()
+            .await?
+            .json()
+            .await?;
+
+        let file_path = file_info
+            .pointer("/result/file_path")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("Telegram getFile returned no file_path"))?;
+
+        let download_url = format!(
+            "https://api.telegram.org/file/bot{}/{}",
+            self.bot_token, file_path
+        );
+        let audio_bytes = self
+            .client
+            .get(&download_url)
+            .send()
+            .await?
+            .bytes()
+            .await?;
+
+        let ext = file_path.rsplit('.').next().unwrap_or("ogg");
+        let filename = format!("audio.{ext}");
+
+        let part = reqwest::multipart::Part::bytes(audio_bytes.to_vec())
+            .file_name(filename)
+            .mime_str("application/octet-stream")?;
+
+        let form = reqwest::multipart::Form::new()
+            .text("model", "whisper-1")
+            .part("file", part);
+
+        let resp: serde_json::Value = self
+            .client
+            .post("https://api.openai.com/v1/audio/transcriptions")
+            .bearer_auth(api_key)
+            .multipart(form)
+            .send()
+            .await?
+            .json()
+            .await?;
+
+        resp.get("text")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| anyhow::anyhow!("Whisper returned no text: {resp}"))
+    }
+
+    /// Try to parse a voice/audio update and transcribe it via Whisper.
+    /// Returns `None` if the update has no audio, or if Whisper is not configured.
+    async fn try_parse_audio_update(&self, update: &serde_json::Value) -> Option<ChannelMessage> {
+        if self.whisper_api_key.is_none() {
+            return None;
+        }
+
+        let message = update.get("message")?;
+
+        let file_id = message
+            .get("voice")
+            .or_else(|| message.get("audio"))
+            .and_then(|m| m.get("file_id"))
+            .and_then(serde_json::Value::as_str)?;
+
+        let username = message
+            .get("from")
+            .and_then(|from| from.get("username"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+
+        let user_id = message
+            .get("from")
+            .and_then(|from| from.get("id"))
+            .and_then(serde_json::Value::as_i64)
+            .map(|id| id.to_string());
+
+        let sender_identity = if username == "unknown" {
+            user_id.clone().unwrap_or_else(|| "unknown".to_string())
+        } else {
+            username.clone()
+        };
+
+        let mut identities = vec![username.as_str()];
+        if let Some(id) = user_id.as_deref() {
+            identities.push(id);
+        }
+
+        if !self.is_any_user_allowed(identities.iter().copied()) {
+            return None;
+        }
+
+        let chat_id = message
+            .get("chat")
+            .and_then(|chat| chat.get("id"))
+            .and_then(serde_json::Value::as_i64)
+            .map(|id| id.to_string())?;
+
+        let message_id = message
+            .get("message_id")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
+
+        let thread_id = message
+            .get("message_thread_id")
+            .and_then(serde_json::Value::as_i64)
+            .map(|id| id.to_string());
+
+        let reply_target = if let Some(tid) = &thread_id {
+            format!("{}:{}", chat_id, tid)
+        } else {
+            chat_id.clone()
+        };
+
+        let transcript = match self.transcribe_audio(file_id).await {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("Whisper transcription failed: {e}");
+                return None;
+            }
+        };
+
+        Some(ChannelMessage {
+            id: format!("telegram_{chat_id}_{message_id}"),
+            sender: sender_identity,
+            reply_target,
+            content: transcript,
+            channel: "telegram".to_string(),
+            timestamp: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            thread_ts: thread_id,
+        })
     }
 
     /// Parse reply_target into (chat_id, optional thread_id).
@@ -1740,7 +1895,24 @@ Ensure only one `zeroclaw` process is using this bot token."
                     }
 
                     let Some(msg) = self.parse_update_message(update) else {
-                        self.handle_unauthorized_message(update).await;
+                        // Try audio transcription before treating as unauthorized
+                        if let Some(audio_msg) = self.try_parse_audio_update(update).await {
+                            let typing_body = serde_json::json!({
+                                "chat_id": &audio_msg.reply_target,
+                                "action": "typing"
+                            });
+                            let _ = self
+                                .client
+                                .post(self.api_url("sendChatAction"))
+                                .json(&typing_body)
+                                .send()
+                                .await;
+                            if tx.send(audio_msg).await.is_err() {
+                                return Ok(());
+                            }
+                        } else {
+                            self.handle_unauthorized_message(update).await;
+                        }
                         continue;
                     };
                     // Send "typing" indicator immediately when we receive a message

@@ -2725,6 +2725,7 @@ fn setup_channels() -> Result<ChannelsConfig> {
                     stream_mode: StreamMode::default(),
                     draft_update_interval_ms: 1000,
                     mention_only: false,
+                    whisper_api_key: None,
                 });
             }
             1 => {
