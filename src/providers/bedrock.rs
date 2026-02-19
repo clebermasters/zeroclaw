@@ -383,6 +383,11 @@ impl BedrockProvider {
 
     // ── Cache heuristics (same thresholds as AnthropicProvider) ──
 
+    /// Only Anthropic Claude models on Bedrock support prompt caching.
+    fn supports_prompt_caching(model: &str) -> bool {
+        model.starts_with("anthropic.")
+    }
+
     /// Cache system prompts larger than ~1024 tokens (3KB of text).
     fn should_cache_system(text: &str) -> bool {
         text.len() > 3072
@@ -676,7 +681,7 @@ impl Provider for BedrockProvider {
             let mut blocks = vec![SystemBlock::Text(TextBlock {
                 text: text.to_string(),
             })];
-            if Self::should_cache_system(text) {
+            if Self::supports_prompt_caching(model) && Self::should_cache_system(text) {
                 blocks.push(SystemBlock::CachePoint(CachePointWrapper {
                     cache_point: CachePoint::default_cache(),
                 }));
@@ -718,11 +723,12 @@ impl Provider for BedrockProvider {
 
         let (system_blocks, mut converse_messages) = Self::convert_messages(request.messages);
 
-        // Apply cachePoint to system if large.
+        // Apply cachePoint to system if large (Anthropic models only).
         let system = system_blocks.map(|mut blocks| {
-            let has_large_system = blocks
-                .iter()
-                .any(|b| matches!(b, SystemBlock::Text(tb) if Self::should_cache_system(&tb.text)));
+            let has_large_system = Self::supports_prompt_caching(model)
+                && blocks
+                    .iter()
+                    .any(|b| matches!(b, SystemBlock::Text(tb) if Self::should_cache_system(&tb.text)));
             if has_large_system {
                 blocks.push(SystemBlock::CachePoint(CachePointWrapper {
                     cache_point: CachePoint::default_cache(),
@@ -731,8 +737,8 @@ impl Provider for BedrockProvider {
             blocks
         });
 
-        // Apply cachePoint to last message if conversation is long.
-        if Self::should_cache_conversation(request.messages) {
+        // Apply cachePoint to last message if conversation is long (Anthropic models only).
+        if Self::supports_prompt_caching(model) && Self::should_cache_conversation(request.messages) {
             if let Some(last_msg) = converse_messages.last_mut() {
                 last_msg
                     .content
