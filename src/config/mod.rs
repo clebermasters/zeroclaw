@@ -33,6 +33,7 @@ mod tests {
             allowed_users: vec!["alice".into()],
             stream_mode: StreamMode::default(),
             draft_update_interval_ms: 1000,
+            whisper_api_key: None,
         };
 
         let discord = DiscordConfig {

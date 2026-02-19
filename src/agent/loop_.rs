@@ -418,6 +418,16 @@ fn strip_leading_close_tags(mut input: &str) -> &str {
     }
 }
 
+/// Remove any stray tool-call open/close XML tags from text that the model
+/// accidentally leaked into its visible response.
+fn strip_tool_call_tags(input: &str) -> String {
+    let mut result = input.to_string();
+    for tag in TOOL_CALL_OPEN_TAGS.iter().chain(TOOL_CALL_CLOSE_TAGS.iter()) {
+        result = result.replace(tag, "");
+    }
+    result.trim().to_string()
+}
+
 /// Parse XML-style `<invoke name="tool"><parameter name="key">value</parameter></invoke>`
 /// into a `ParsedToolCall`. Returns `None` if the format doesn't match.
 fn parse_xml_invoke(input: &str) -> Option<ParsedToolCall> {
@@ -831,7 +841,11 @@ fn parse_tool_calls(response: &str) -> (String, Vec<ParsedToolCall>) {
         text_parts.push(remaining.trim().to_string());
     }
 
-    (text_parts.join("\n"), calls)
+    // Strip any stray tool-call open/close tags that leaked into text
+    let text = text_parts.join("\n");
+    let text = strip_tool_call_tags(&text);
+
+    (text, calls)
 }
 
 fn parse_structured_tool_calls(tool_calls: &[ToolCall]) -> Vec<ParsedToolCall> {

@@ -950,7 +950,8 @@ pub async fn doctor_channels(config: Config) -> Result<()> {
             "Telegram",
             Arc::new(
                 TelegramChannel::new(tg.bot_token.clone(), tg.allowed_users.clone())
-                    .with_streaming(tg.stream_mode, tg.draft_update_interval_ms),
+                    .with_streaming(tg.stream_mode, tg.draft_update_interval_ms)
+                    .with_whisper(tg.whisper_api_key.clone()),
             ),
         ));
     }
@@ -1270,7 +1271,8 @@ pub async fn start_channels(config: Config) -> Result<()> {
     if let Some(ref tg) = config.channels_config.telegram {
         channels.push(Arc::new(
             TelegramChannel::new(tg.bot_token.clone(), tg.allowed_users.clone())
-                .with_streaming(tg.stream_mode, tg.draft_update_interval_ms),
+                .with_streaming(tg.stream_mode, tg.draft_update_interval_ms)
+                .with_whisper(tg.whisper_api_key.clone()),
         ));
     }
 
