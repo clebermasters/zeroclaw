@@ -38,6 +38,7 @@ mod tests {
             draft_update_interval_ms: 1000,
             mention_only: false,
             whisper_api_key: None,
+                    message_timeout_secs: None,
         };
 
         let discord = DiscordConfig {

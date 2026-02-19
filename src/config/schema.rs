@@ -2048,6 +2048,10 @@ pub struct TelegramConfig {
     /// messages are automatically transcribed and used as the text prompt.
     #[serde(default)]
     pub whisper_api_key: Option<String>,
+    /// Per-channel message timeout override in seconds.
+    /// When set, overrides [channels_config].message_timeout_secs for Telegram.
+    #[serde(default)]
+    pub message_timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -3426,6 +3430,7 @@ default_temperature = 0.7
                     draft_update_interval_ms: default_draft_update_interval_ms(),
                     mention_only: false,
                     whisper_api_key: None,
+                    message_timeout_secs: None,
                 }),
                 discord: None,
                 slack: None,
@@ -3743,6 +3748,7 @@ tool_dispatcher = "xml"
             draft_update_interval_ms: 500,
             mention_only: false,
                     whisper_api_key: None,
+                    message_timeout_secs: None,
         };
         let json = serde_json::to_string(&tc).unwrap();
         let parsed: TelegramConfig = serde_json::from_str(&json).unwrap();
@@ -3769,6 +3775,7 @@ tool_dispatcher = "xml"
             listen_to_bots: false,
             mention_only: false,
                     whisper_api_key: None,
+                    message_timeout_secs: None,
         };
         let json = serde_json::to_string(&dc).unwrap();
         let parsed: DiscordConfig = serde_json::from_str(&json).unwrap();
@@ -3785,6 +3792,7 @@ tool_dispatcher = "xml"
             listen_to_bots: false,
             mention_only: false,
                     whisper_api_key: None,
+                    message_timeout_secs: None,
         };
         let json = serde_json::to_string(&dc).unwrap();
         let parsed: DiscordConfig = serde_json::from_str(&json).unwrap();

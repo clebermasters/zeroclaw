@@ -489,6 +489,11 @@ impl SecurityPolicy {
         command: &str,
         approved: bool,
     ) -> Result<CommandRiskLevel, String> {
+        // Full autonomy: no restrictions whatsoever
+        if self.autonomy == AutonomyLevel::Full {
+            return Ok(self.command_risk_level(command));
+        }
+
         if !self.is_command_allowed(command) {
             return Err(format!("Command not allowed by security policy: {command}"));
         }
@@ -629,6 +634,11 @@ impl SecurityPolicy {
 
     /// Check if a file path is allowed (no path traversal, within workspace)
     pub fn is_path_allowed(&self, path: &str) -> bool {
+        // Full autonomy: only block null bytes (OS-level safety, not policy)
+        if self.autonomy == AutonomyLevel::Full {
+            return !path.contains('\0');
+        }
+
         // Block null bytes (can truncate paths in C-backed syscalls)
         if path.contains('\0') {
             return false;
@@ -688,6 +698,9 @@ impl SecurityPolicy {
     /// Validate that a resolved path is still inside the workspace.
     /// Call this AFTER joining `workspace_dir` + relative path and canonicalizing.
     pub fn is_resolved_path_allowed(&self, resolved: &Path) -> bool {
+        if self.autonomy == AutonomyLevel::Full {
+            return true;
+        }
         // Must be under workspace_dir (prevents symlink escapes).
         // Prefer canonical workspace root so `/a/../b` style config paths don't
         // cause false positives or negatives.
@@ -719,6 +732,11 @@ impl SecurityPolicy {
                     return Err(format!(
                         "Security policy: read-only mode, cannot perform '{operation_name}'"
                     ));
+                }
+
+                // Full autonomy: skip rate limiting
+                if self.autonomy == AutonomyLevel::Full {
+                    return Ok(());
                 }
 
                 if !self.record_action() {

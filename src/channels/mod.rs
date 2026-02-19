@@ -2043,8 +2043,16 @@ pub async fn start_channels(config: Config) -> Result<()> {
 
     let mut provider_cache_seed: HashMap<String, Arc<dyn Provider>> = HashMap::new();
     provider_cache_seed.insert(provider_name.clone(), Arc::clone(&provider));
-    let message_timeout_secs =
-        effective_channel_message_timeout_secs(config.channels_config.message_timeout_secs);
+
+    // Resolve effective timeout: per-channel overrides take precedence over global setting.
+    let telegram_timeout = config
+        .channels_config
+        .telegram
+        .as_ref()
+        .and_then(|t| t.message_timeout_secs);
+    let configured_timeout = telegram_timeout
+        .unwrap_or(config.channels_config.message_timeout_secs);
+    let message_timeout_secs = effective_channel_message_timeout_secs(configured_timeout);
 
     let runtime_ctx = Arc::new(ChannelRuntimeContext {
         channels_by_name,
