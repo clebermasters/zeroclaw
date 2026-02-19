@@ -1088,12 +1088,9 @@ pub fn build_system_prompt(
          - When in doubt, ask before acting externally.\n\n",
     );
 
-    // ── 3. Skills (compact list — load on-demand) ───────────────
+    // ── 3. Skills (compact list + full content) ─────────────────
     if !skills.is_empty() {
         prompt.push_str("## Available Skills\n\n");
-        prompt.push_str(
-            "Skills are loaded on demand. Use `read` on the skill path to get full instructions.\n\n",
-        );
         prompt.push_str("<available_skills>\n");
         for skill in skills {
             let _ = writeln!(prompt, "  <skill>");
@@ -1113,6 +1110,14 @@ pub fn build_system_prompt(
             let _ = writeln!(prompt, "  </skill>");
         }
         prompt.push_str("</available_skills>\n\n");
+
+        // Inject full skill content (prompts + tools) so the agent knows
+        // what each skill does and when to use it without needing to read files.
+        let skills_content = crate::skills::skills_to_prompt(skills);
+        if !skills_content.is_empty() {
+            prompt.push_str(&skills_content);
+            prompt.push('\n');
+        }
     }
 
     // ── 4. Workspace ────────────────────────────────────────────

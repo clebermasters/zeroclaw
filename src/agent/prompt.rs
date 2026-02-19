@@ -173,7 +173,15 @@ impl PromptSection for SkillsSection {
                 location.display()
             );
         }
-        prompt.push_str("</available_skills>");
+        prompt.push_str("</available_skills>\n");
+
+        // Inject full skill content (prompts + tools) so the agent knows
+        // what each skill does and when to use it without needing to read files.
+        let skills_content = crate::skills::skills_to_prompt(ctx.skills);
+        if !skills_content.is_empty() {
+            prompt.push_str(&skills_content);
+        }
+
         Ok(prompt)
     }
 }
